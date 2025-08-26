@@ -978,7 +978,6 @@ async function transcribeWithGemini(base64Data) {
 }
 
 async function transcribeWithOpenAI(audioBlob) {
-  // Create form data for OpenAI API
   const formData = new FormData();
   formData.append('file', audioBlob, 'audio.webm');
   formData.append('model', 'gpt-4o-transcribe');
@@ -990,7 +989,6 @@ async function transcribeWithOpenAI(audioBlob) {
       headers: {
         'Authorization': `Bearer ${apiKey}`
       },
-      credentials: "include",
       body: formData
     }
   );
