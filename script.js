@@ -928,7 +928,10 @@ async function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(blob);
-    reader.onloadend = () => resolve(reader.result.split(',')[1]);
+    reader.onloadend = () => {
+      // Return the full data URL including the prefix
+      resolve(reader.result);
+    };
     reader.onerror = reject;
   });
 }
@@ -939,29 +942,34 @@ async function transcribeAudio(audioData, audioBlob) {
   
   if (service === 'gemini') {
     return await transcribeWithGemini(audioData);
-  } else if (service === 'openai') {
-    return await transcribeWithOpenAI(audioBlob);
-  } else {
+  } 
+  // else if (service === 'openai') {
+  //   return await transcribeWithOpenAI(audioBlob);
+  // } 
+  else {
     throw new Error('Invalid transcription service selected');
   }
 }
 
 async function transcribeWithGemini(base64Data) {
+  // Extract the actual base64 data by removing the data URI prefix
+  // Format is typically: data:audio/webm;base64,ACTUAL_BASE64_DATA
+  const base64Only = base64Data.split(',')[1] || base64Data;
+  
   const response = await fetch(
-    'https://llmfoundry.straive.com/gemini/v1beta/models/gemini-2.5-flash:generateContent',
+    'https://aipipe.org/geminiv1beta/models/gemini-2.5-flash:generateContent',
     {
       method: 'POST',
       headers: { 
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
-      credentials: "include",
       body: JSON.stringify({
         contents: [{
           role: "user",
           parts: [
             { text: "Transcribe this audio clip accurately in English" },
-            { inline_data: { mime_type: 'audio/webm', data: base64Data } }
+            { inline_data: { mime_type: 'audio/webm', data: base64Only } }
           ]
         }]
       })
@@ -978,29 +986,59 @@ async function transcribeWithGemini(base64Data) {
 }
 
 async function transcribeWithOpenAI(audioBlob) {
-  const formData = new FormData();
-  formData.append('file', audioBlob, 'audio.webm');
-  formData.append('model', 'gpt-4o-transcribe');
-  
-  const response = await fetch(
-    `${baseUrl}/audio/transcriptions`,
-    {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: formData
+  try {
+    // Convert blob → base64 string
+    const base64Audio = await blobToBase64(audioBlob);
+    const parts = base64Audio.split(',');
+    const base64Data = parts[1];
+
+    if (!base64Data) {
+      throw new Error('Failed to extract base64 data from audio blob');
     }
-  );
-  
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`OpenAI transcription failed: ${response.status} - ${errorText}`);
+
+    // Call OpenAI Chat Completions API
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "gpt-4o-audio-preview",       // ✅ audio-capable model
+        modalities: ["text"],       // ✅ must include audio
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Transcribe the following audio:" },
+              { 
+                type: "input_audio",
+                input_audio: {
+                  data: base64Data,
+                  format: "webm"              // or "wav" depending on your blob
+                }
+              }
+            ]
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`OpenAI transcription failed: ${response.status} - ${errorText}`);
+    }
+
+    const result = await response.json();
+
+    // Extract transcript from response
+    return result.choices?.[0]?.message?.content?.[0]?.text || 'No transcript found';
+  } catch (error) {
+    console.error("Transcription error:", error);
+    throw error;
   }
-  
-  const result = await response.json();
-  return result.text || 'No transcript found';
 }
+
 
 async function callLLM(systemPrompt, userMessage) {
   return new Promise(async (resolve, reject) => {
