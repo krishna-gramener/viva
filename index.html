@@ -188,10 +188,13 @@
                         </div>
                         <div id="systemPromptsCollapse" class="collapse">
                             <div class="card-body">
-                                <!-- Tabs for different system prompts -->
+                                <!-- Nav tabs -->
                                 <ul class="nav nav-tabs" id="systemPromptTabs" role="tablist">
                                     <li class="nav-item" role="presentation">
                                         <button class="nav-link active" id="question-generation-tab" data-bs-toggle="tab" data-bs-target="#question-generation" type="button" role="tab" aria-controls="question-generation" aria-selected="true">Question Generation</button>
+                                    </li>
+                                    <li class="nav-item" role="presentation">
+                                        <button class="nav-link" id="rubric-generation-tab" data-bs-toggle="tab" data-bs-target="#rubric-generation" type="button" role="tab" aria-controls="rubric-generation" aria-selected="false">Rubric Generation</button>
                                     </li>
                                     <li class="nav-item" role="presentation">
                                         <button class="nav-link" id="evaluation-tab" data-bs-toggle="tab" data-bs-target="#evaluation" type="button" role="tab" aria-controls="evaluation" aria-selected="false">Evaluation</button>
@@ -208,28 +211,38 @@
 Create a set of 3-5 technical questions that would be appropriate for interviewing a developer who worked on this codebase.
 Each question should test understanding of the code, architecture, or technologies used.
 
-For each question, also create a rubric with 2-3 criteria to evaluate answers. Each criterion should have:
-- A name
-- A check description
+Focus on key technical concepts, patterns, or technologies evident in the code. Make questions challenging but fair.</textarea>
+                                        </div>
+                                    </div>
+                                    
+                                    <!-- Rubric Generation System Prompt -->
+                                    <div class="tab-pane fade" id="rubric-generation" role="tabpanel" aria-labelledby="rubric-generation-tab">
+                                        <div class="mb-3">
+                                            <label for="rubricGenSystemPrompt" class="form-label">Rubric Generation System Prompt</label>
+                                            <textarea class="form-control" id="rubricGenSystemPrompt" rows="15" style="font-family: monospace;">You are an expert evaluator for technical interviews. You will be given multiple technical questions and need to create detailed rubrics for evaluating answers to each question.
+
+For each question, create a rubric with 2-3 criteria to evaluate answers. Each criterion should have:
+- A name (short, descriptive, snake_case)
+- A check description (what to look for in the answer)
 - A scoring guide (0-2 scale)
 
-Format your response as a valid JSON array following this structure:
+Format your response as a valid JSON array where each element corresponds to a rubric for each question in the same order they were provided. Each rubric should follow this structure:
 [
   {
-    "question": "Your technical question here?",
-    "rubric": [
+    "criteria": [
       {
         "name": "criterion_name",
         "check": "What to check for in the answer",
         "scoring": "0 = missing/incorrect, 1 = partial, 2 = complete and correct"
       },
       {...more criteria...}
-    ]
+    ],
+    "maxScore": 6
   },
-  {...more questions...}
+  {...more rubrics for other questions...}
 ]
 
-Focus on key technical concepts, patterns, or technologies evident in the code. Make questions challenging but fair.</textarea>
+Make each rubric fair, objective, and focused on key technical concepts related to its question.</textarea>
                                         </div>
                                     </div>
                                     
@@ -266,6 +279,12 @@ ONLY return <tr> and <td> elements. DO NOT include the <table>, <thead>, or <tbo
                         </div>
                     </div>
                 </div>
+
+                <div id="processing-loader" class="d-none text-center mt-3 mb-3">
+                    <div class="spinner-border text-primary" role="status">
+                        <span class="visually-hidden">Loading...</span>
+                    </div>
+                </div>
                 
                 <div class="card" id="questions-card">
                     <div class="card-header">Interview Questions</div>
@@ -282,16 +301,21 @@ ONLY return <tr> and <td> elements. DO NOT include the <table>, <thead>, or <tbo
                             </div>
                             
                             <div class="mt-4 text-center">
-                                <button type="button" id="evaluateBtn" class="btn btn-success btn-lg">
+                                <button type="button" id="evaluateBtn" class="btn btn-success btn-lg d-none">
                                     <i class="bi bi-check-circle me-2"></i>Evaluate Answers
                                 </button>
-                                <div id="evaluation-status" class="mt-2 text-muted fst-italic"></div>
                             </div>
                         </form>
                         
                         <!-- Results section -->
                         <div id="results-container" class="mt-4" style="display: none;">
                             <h4 class="mb-3">Evaluation Results</h4>
+                            <div id="evaluation-status-indicator" class="alert alert-info mb-3">
+                                <div class="d-flex align-items-center">
+                                    <div class="spinner-border spinner-border-sm me-2" role="status"></div>
+                                    <span>Evaluating your answers...</span>
+                                </div>
+                            </div>
                             <div id="results-content"></div>
                         </div>
                     </div>

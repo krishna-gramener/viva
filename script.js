@@ -8,7 +8,6 @@ const microphoneSelect = document.getElementById('microphoneSelect');
 const refreshMicsButton = document.getElementById('refreshMics');
 const questionsContainer = document.getElementById('questions-container');
 const evaluateBtn = document.getElementById('evaluateBtn');
-const evaluationStatus = document.getElementById('evaluation-status');
 const resultsContainer = document.getElementById('results-container');
 const resultsContent = document.getElementById('results-content');
 const repoStatusElement = document.getElementById('repo-status');
@@ -325,8 +324,26 @@ runJsonBtn.addEventListener('click', function() {
   }
 });
 
+// Function to save GitHub token to localStorage
+function saveGitHubToken(token) {
+  if (token) {
+    localStorage.setItem('githubToken', token);
+  }
+}
+
+// Function to load GitHub token from localStorage
+function loadGitHubToken() {
+  return localStorage.getItem('githubToken') || '';
+}
+
 // Function to attach event listener to GitHub repository fetch button
 function attachGitHubRepoListener() {
+  // Load saved token if available
+  const savedToken = loadGitHubToken();
+  if (savedToken) {
+    document.getElementById('githubToken').value = savedToken;
+  }
+  
   fetchRepoBtn.addEventListener('click', async function() {
     const repoUrl = document.getElementById('githubRepoUrl').value.trim();
     const githubToken = document.getElementById('githubToken').value.trim();
@@ -341,12 +358,19 @@ function attachGitHubRepoListener() {
       return;
     }
     
+    // Save the token for future use
+    saveGitHubToken(githubToken);
+    
     try {
+      // Show the processing loader
+      document.getElementById('processing-loader').classList.remove('d-none');
+      
       updateRepoStatus('Parsing repository URL...', 'info');
       const { owner, repo } = parseGitHubUrl(repoUrl);
       
       if (!owner || !repo) {
         updateRepoStatus('Invalid GitHub URL format. Please use https://github.com/username/repository', 'danger');
+        document.getElementById('processing-loader').classList.add('d-none');
         return;
       }
       
@@ -356,6 +380,9 @@ function attachGitHubRepoListener() {
       const repoContent = await fetchRepoContent(owner, repo, githubToken);
       
       updateRepoStatus('Generating questions based on repository content...', 'info');
+
+      // Show the questions card
+      document.querySelector('#questions-card').style.display = 'block';
       
       // Generate questions using LLM
       const questions = await generateQuestionsFromRepo(repoContent, owner, repo);
@@ -363,11 +390,8 @@ function attachGitHubRepoListener() {
       // Update the loaded questions with the new questions
       loadedQuestions = questions;
       
-      // Populate the questions UI
-      populateQuestions(loadedQuestions);
-      
-      // Show the questions card
-      document.querySelector('#questions-card').style.display = 'block';
+      // // Populate the questions UI
+      // populateQuestions(loadedQuestions);
       
       // Update the JSON editor with the new questions
       const jsonEditor = document.getElementById('jsonEditor');
@@ -631,47 +655,196 @@ async function callLLMForJSON(systemPrompt, userMessage) {
   }
 }
 
-// Function to generate questions based on repository content
+// Function to generate questions from GitHub repository content
 async function generateQuestionsFromRepo(repoContent, owner, repo) {
   try {
     // Prepare repository summary for the LLM
     const repoSummary = prepareRepoSummary(repoContent, owner, repo);
     
-    // Get the system prompt from the HTML textarea
-    const systemPrompt = questionGenSystemPromptElement.value;
+    // Get the question generation system prompt from the HTML textarea
+    const questionGenPrompt = questionGenSystemPromptElement.value;
     
-    // Call LLM to generate questions
-    updateRepoStatus('Calling LLM to generate questions...', 'info');
+    // Clear the questions container and show loading indicator
+    const questionsContainer = document.getElementById('questions-container');
+    questionsContainer.innerHTML = `
+      <div class="d-flex justify-content-center">
+        <div class="spinner-border text-primary" role="status">
+          <span class="visually-hidden">Loading...</span>
+        </div>
+        <span class="ms-2">Streaming questions...</span>
+      </div>
+    `;
     
-    // Use the new callLLMForJSON function
-    const responseContent = await callLLMForJSON(systemPrompt, repoSummary);
+    // Stream questions with HTML format
+    updateRepoStatus('Streaming questions...', 'info');
+    const questions = await streamQuestionsWithHTML(questionGenPrompt, repoSummary);
     
-    // Parse the JSON response
-    try {
-      // First, check if the response is wrapped in markdown code blocks
-      let jsonContent = responseContent;
-      
-      // Check for ```json ... ``` pattern
-      const jsonCodeBlockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/;
-      const match = responseContent.match(jsonCodeBlockRegex);
-      
-      if (match && match[1]) {
-        // Extract the content from within the code block
-        jsonContent = match[1].trim();
-        console.log('Extracted JSON from code block');
-      }
-      
-      // Now parse the JSON
-      const questionsJson = JSON.parse(jsonContent);
-      return questionsJson;
-    } catch (parseError) {
-      console.error('Error parsing LLM response as JSON:', parseError);
-      console.log('Raw LLM response:', responseContent);
-      throw new Error('Failed to parse LLM response as JSON');
+    // Get the rubric generation system prompt
+    const rubricGenPrompt = document.getElementById('rubricGenSystemPrompt').value;
+    
+    // Generate rubrics for all questions in a single API call
+    updateRepoStatus('Generating rubrics for all questions...', 'info');
+    
+    // Prepare the user message with all questions
+    const questionsText = questions.map((q, index) => `Question ${index + 1}: ${q.question}`).join('\n\n');
+    const rubricUserMessage = `Please generate rubrics for the following questions:\n\n${questionsText}\n\nGenerate a rubric for each question and format your response as a valid JSON array where each element corresponds to the rubric for each question in the same order.`;
+    
+    // Call LLM to generate rubrics for all questions
+    const rubricsResponse = await callLLMForJSON(rubricGenPrompt, rubricUserMessage);
+    
+    // Parse the rubrics JSON response
+    const rubrics = await parseJsonResponse(rubricsResponse, 'rubrics');
+    
+    // Combine questions with their rubrics
+    const questionsWithRubrics = [];
+    
+    for (let i = 0; i < questions.length; i++) {
+      questionsWithRubrics.push({
+        question: questions[i].question,
+        rubric: i < rubrics.length ? rubrics[i] : { criteria: [], maxScore: 0 }
+      });
     }
+    
+    // Store the loaded questions for later evaluation
+    loadedQuestions = questionsWithRubrics;
+    
+    // Hide the processing loader
+    document.getElementById('processing-loader').classList.add('d-none');
+    
+    updateRepoStatus('All questions and rubrics generated successfully!', 'success');
+    evaluateBtn.classList.remove('d-none');
+    
+    return questionsWithRubrics;
   } catch (error) {
     console.error('Error generating questions:', error);
+    // Hide the processing loader on error
+    document.getElementById('processing-loader').classList.add('d-none');
+    updateRepoStatus(`Error: ${error.message}`, 'error');
     throw new Error(`Failed to generate questions: ${error.message}`);
+  }
+}
+
+// Function to stream questions with HTML format using asyncLLM
+async function streamQuestionsWithHTML(systemPrompt, userMessage) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      // Enhance the system prompt to request HTML output
+      const enhancedSystemPrompt = `${systemPrompt}
+
+IMPORTANT: Format each question as HTML that can be directly inserted into the page. 
+For each question, use the following HTML structure:
+
+<div class="question-container" data-question-id="QUESTION_NUMBER">
+  <div class="d-flex align-items-center">
+    <label class="form-label flex-grow-1 question-text">Q[QUESTION_NUMBER]: QUESTION_TEXT</label>
+    <button type="button" class="btn btn-primary mic-btn" data-question-id="QUESTION_NUMBER">
+      <i class="bi bi-mic-fill"></i>
+    </button>
+  </div>
+  <div class="spinner-container" id="spinner-QUESTION_NUMBER">
+    <div class="d-flex align-items-center">
+      <div class="spinner-grow spinner-grow-sm text-primary me-2" role="status">
+        <span class="visually-hidden">Loading...</span>
+      </div>
+      <span>Transcribing...</span>
+    </div>
+  </div>
+  <div class="transcript-box bg-light p-2 rounded border" id="transcript-QUESTION_NUMBER" contenteditable="true">Your answer will appear here...</div>
+</div>
+
+Replace QUESTION_NUMBER with the sequential number of the question (1, 2, 3, etc.).
+Replace QUESTION_TEXT with the actual question text.
+Generate 3-5 questions in this format.`;
+      
+      const body = {
+        model: "gpt-5-mini",
+        stream: true,
+        messages: [
+          { role: "system", content: enhancedSystemPrompt },
+          { role: "user", content: userMessage },
+        ],
+      };
+      
+      let fullContent = "";
+      let questionsContainer = document.getElementById('questions-container');
+      // Clear the questions container before streaming new questions
+      questionsContainer.innerHTML = '';
+      
+      for await (const { content, error } of asyncLLM(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify(body),
+      })) {
+        if (error) {
+          reject(new Error(`LLM API error: ${error}`));
+          return;
+        }
+        if (content) {
+          // Update the full content and render it directly to the container
+          fullContent = content;
+          questionsContainer.innerHTML = fullContent;
+          
+          // Attach event listeners to all mic buttons after each update
+          attachMicButtonListeners();
+        }
+      }
+      
+      // After streaming is complete, extract questions from the container
+      const extractedQuestions = [];
+      const questionElements = questionsContainer.querySelectorAll('.question-container');
+      
+      questionElements.forEach(container => {
+        const questionText = container.querySelector('.question-text')?.textContent;
+        if (questionText) {
+          // Extract just the question part (remove the Q1: prefix)
+          const questionMatch = questionText.match(/Q\d+:\s*(.+)/);
+          const questionContent = questionMatch ? questionMatch[1] : questionText;
+          
+          // Add to our extracted questions array
+          extractedQuestions.push({
+            question: questionContent
+          });
+        }
+      });
+      
+      // Return the extracted questions for rubric generation
+      resolve(extractedQuestions);
+    } catch (error) {
+      console.error("Error streaming questions:", error);
+      reject(new Error(`Failed to stream questions: ${error.message}`));
+    }
+  });
+}
+
+// Helper function to parse JSON responses
+async function parseJsonResponse(responseContent, type) {
+  try {
+    // Check if the response is wrapped in a markdown code block
+    let jsonContent = responseContent;
+    const jsonCodeBlockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/;
+    const match = responseContent.match(jsonCodeBlockRegex);
+    
+    if (match && match[1]) {
+      jsonContent = match[1].trim();
+    }
+    
+    // Parse the JSON content
+    const parsedContent = JSON.parse(jsonContent);
+    
+    // Return the appropriate content based on type
+    if (type === 'questions') {
+      return Array.isArray(parsedContent) ? parsedContent : [];
+    } else if (type === 'rubrics') {
+      return Array.isArray(parsedContent) ? parsedContent : [];
+    } else {
+      return parsedContent;
+    }
+  } catch (error) {
+    console.error(`Error parsing ${type} JSON:`, error);
+    throw new Error(`Failed to parse ${type} as JSON`);
   }
 }
 
@@ -809,45 +982,39 @@ function attachMicButtonListeners() {
 // Function to evaluate answers
 async function evaluateAnswers() {
   try {
-    // Show evaluation in progress
-    evaluateBtn.disabled = true;
-    evaluationStatus.textContent = 'Evaluating answers...';
-    evaluationStatus.classList.add('text-primary');
-    evaluationStatus.classList.remove('text-danger', 'text-success');
     
-    // Clear previous results
-    resultsContent.innerHTML = '';
+    // Show results container
     resultsContainer.style.display = 'block';
     
-    // Initialize results table with streaming content placeholder
+    // Get the evaluation status indicator
+    const evaluationStatusIndicator = document.getElementById('evaluation-status-indicator');
+    evaluationStatusIndicator.style.display = 'block'; // Make sure it's visible
+    
+    // Set up the results table
     resultsContent.innerHTML = `
-      <div class="table-responsive">
-        <table class="table table-bordered">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Score</th>
-              <th>Reason</th>
-            </tr>
-          </thead>
-          <tbody id="results-tbody">
-            <tr>
-              <td colspan="3" class="p-3">
-                <div class="d-flex justify-content-center align-items-center mb-3">
-                  <div class="spinner-border text-primary me-3" role="status">
-                    <span class="visually-hidden">Loading...</span>
-                  </div>
-                  <span>Evaluating all answers...</span>
-                </div>
-                <div class="streaming-content"></div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <table class="table table-bordered">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Score</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody id="results-tbody">
+          <tr>
+            <td colspan="3" class="text-center">
+              <div class="spinner-border spinner-border-sm me-2" role="status"></div>
+              <span>Processing...</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     `;
     
-    // Check if we have questions loaded
+    // Get the results tbody for updating
+    const resultsTbody = document.getElementById('results-tbody');
+    
+    // Check if questions are loaded
     if (!loadedQuestions || loadedQuestions.length === 0) {
       throw new Error('No questions loaded to evaluate');
     }
@@ -865,11 +1032,14 @@ async function evaluateAnswers() {
       const answerText = (!answer || answer === 'Your answer will appear here...') ? 
         'No answer provided' : answer;
       
+      // Format the rubric data for evaluation
+      const formattedRubric = questionData.rubric ? questionData.rubric : { criteria: [], maxScore: 0 };
+      
       allQuestionsAndAnswers.push({
         questionId,
         question: questionData.question,
         answer: answerText,
-        rubric: questionData.rubric
+        rubric: formattedRubric
       });
     }
     
@@ -884,40 +1054,44 @@ async function evaluateAnswers() {
     
     try {
       // Call LLM for evaluation with streaming
-      const resultsTbody = document.getElementById('results-tbody');
-      
-      // The callLLM function will update the streaming-content div in real-time
       const htmlTableRows = await callLLM(systemPrompt, userMessage);
       
       // Replace the loading indicator with the generated HTML table rows
       resultsTbody.innerHTML = htmlTableRows;
       
+      // Hide the evaluation status indicator
+      document.getElementById('evaluation-status-indicator').style.display = 'none';
+      
     } catch (error) {
       console.error('Error during evaluation:', error);
       
-      const resultsTbody = document.getElementById('results-tbody');
+      // Show error message
       resultsTbody.innerHTML = `
-        <tr class="table-danger">
-          <td colspan="3" class="text-danger">Error: ${error.message}</td>
+        <tr>
+          <td colspan="3" class="text-danger">
+            <i class="bi bi-exclamation-triangle me-2"></i>
+            Error during evaluation: ${error.message}
+          </td>
         </tr>
       `;
+      
+      // Hide the evaluation status indicator even on error
+      document.getElementById('evaluation-status-indicator').style.display = 'none';
     }
-    
-    // All evaluations complete
-    evaluateBtn.disabled = false;
-    evaluationStatus.textContent = 'Evaluation complete!';
-    evaluationStatus.classList.remove('text-primary', 'text-danger');
-    evaluationStatus.classList.add('text-success');
-    
-    // Scroll to results
-    resultsContainer.scrollIntoView({ behavior: 'smooth' });
     
   } catch (error) {
     console.error('Evaluation error:', error);
-    evaluateBtn.disabled = false;
-    evaluationStatus.textContent = `Evaluation failed: ${error.message}`;
-    evaluationStatus.classList.remove('text-primary', 'text-success');
-    evaluationStatus.classList.add('text-danger');
+    
+    // Show error in results area instead of status
+    resultsContent.innerHTML = `
+      <div class="alert alert-danger">
+        <i class="bi bi-exclamation-triangle me-2"></i>
+        Evaluation failed: ${error.message}
+      </div>
+    `;
+    
+    // Hide the evaluation status indicator on error
+    document.getElementById('evaluation-status-indicator').style.display = 'none';
   }
 }
 
@@ -955,7 +1129,6 @@ async function transcribeWithGemini(base64Data) {
   // Extract the actual base64 data by removing the data URI prefix
   // Format is typically: data:audio/webm;base64,ACTUAL_BASE64_DATA
   const base64Only = base64Data.split(',')[1] || base64Data;
-  
   const response = await fetch(
     'https://aipipe.org/geminiv1beta/models/gemini-2.5-flash:generateContent',
     {
@@ -1056,12 +1229,6 @@ async function callLLM(systemPrompt, userMessage) {
       
       // Get the streaming content container
       const resultsTbody = document.getElementById('results-tbody');
-      const streamingContainer = resultsTbody.querySelector('.streaming-content');
-      
-      // Start with table structure
-      if (streamingContainer) {
-        streamingContainer.innerHTML = '<table class="table table-bordered mb-0"><tbody id="streaming-tbody"></tbody></table>';
-      }
       
       for await (const { content, error } of asyncLLM(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -1078,12 +1245,7 @@ async function callLLM(systemPrompt, userMessage) {
         
         if (content) {
           fullContent = content;
-          
-          // Update the streaming tbody in real-time
-          const streamingTbody = document.getElementById('streaming-tbody');
-          if (streamingTbody) {
-            streamingTbody.innerHTML = fullContent;
-          }
+          resultsTbody.innerHTML = fullContent;
         }
       }
       
